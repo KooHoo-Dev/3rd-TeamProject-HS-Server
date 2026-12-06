@@ -9,6 +9,9 @@ static class RelayChecks
         check(relay.AddMember("host") && !relay.AddMember("guest"), "first member owns host role");
         check(!relay.StoreGuestInput("host", "{}") && !relay.StoreGuestInput("stranger", "{}"),
             "host and unregistered inputs are rejected");
+        check(relay.StampGuestEvent("host", "{}") == null && relay.StampGuestEvent("stranger", "{}") == null &&
+              JsonNode.Parse(relay.StampGuestEvent("guest", """{"Type":"guestEvent","Id":"forged"}"""))["Id"]!.GetValue<string>() == "guest",
+            "host and unregistered guest events are rejected; guest event Id is stamped");
         check(relay.SnapshotRecipients("guest").Length == 0 &&
               relay.SnapshotRecipients("host").SequenceEqual(new[] { "guest" }), "only host routes snapshots");
         Console.WriteLine("PASS relay host/guest authority and snapshot recipients");

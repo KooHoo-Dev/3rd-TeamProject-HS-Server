@@ -60,6 +60,17 @@ public class Room
                     SingleReader = true,
                     FullMode = BoundedChannelFullMode.DropOldest
                 });
+
+        // 이벤트(한 번만 일어나는 연출·리스폰 요청)는 하나라도 빠지면 게스트 화면이 틀어지므로
+        // 크기 제한 없이 받은 순서대로 쌓는다. 스냅샷처럼 최신 하나로 덮어쓰지 않는다.
+        public readonly Channel<string> EventChannel =
+            Channel.CreateUnbounded<string>(new UnboundedChannelOptions { SingleReader = true });
+
+        public void CompleteChannels()
+        {
+            LatestSnapshotChannel.Writer.TryComplete();
+            EventChannel.Writer.TryComplete();
+        }
     }
 
     public readonly record struct BroadcastWorkItem(string Message, string ExceptId);
@@ -101,7 +112,7 @@ public class Room
     {
         foreach (Member member in members.Values)
         {
-            member.LatestSnapshotChannel.Writer.TryComplete();
+            member.CompleteChannels();
         }
     }
 
@@ -180,6 +191,8 @@ public class Room
             // if(kind?.Type == "chat") await HandleChatAsync(member, text);
             if(kind?.Type == "input") HandleInputAsync(member, text);
             else if(kind?.Type == "snapshot") await HandleSnapshotAsync(member, text);
+            else if(kind?.Type == "event") HandleHostEvent(member, text);
+            else if(kind?.Type == "guestEvent") HandleGuestEvent(member, text);
             
             // 모르는 정보는 그냥 흘려버립니다.
             // Tip
@@ -210,6 +223,25 @@ public class Room
         return Task.CompletedTask;
     }
 
+    // Host가 보낸 이벤트를 Guest들의 이벤트 채널에 원문 그대로 넣는다. Guest가 보낸 event는 버린다.
+    private void HandleHostEvent(Member member, string text)
+    {
+        foreach (string id in relay.SnapshotRecipients(member.User.Id))
+        {
+            if (members.TryGetValue(id, out Member guest))
+                guest.EventChannel.Writer.TryWrite(text);
+        }
+    }
+
+    // Guest가 보낸 이벤트를 Host에게 넘긴다. Id는 서버가 보낸 사람으로 바꿔 넣는다.
+    private void HandleGuestEvent(Member member, string text)
+    {
+        string stamped = relay.StampGuestEvent(member.User.Id, text);
+        if (stamped == null) return;
+
+        GetHost()?.EventChannel.Writer.TryWrite(stamped);
+    }
+
     #endregion
 
     #region 뿌리기
@@ -225,21 +257,54 @@ public class Room
         }
     }
 
-    // 방송 큐를 하나씩 읽어 실제 네트워크 전송을 전담한다.
+    // 멤버 한 명의 송신을 전담한다. 쌓인 이벤트를 모두 보낸 뒤에 스냅샷을 보낸다.
+    // 그래야 게스트가 "그 순간"의 연출을 그 뒤 상태보다 늦게 받지 않는다.
     private async Task SendMemberChannelLoopAsync(Member member)
     {
-        // 여기도 channel 하나 짜리라서 수정해야될듯
-        // 큐전체가 하나라서 foreach가 필요가 없음
-        await foreach (BroadcastWorkItem work in member.LatestSnapshotChannel.Reader.ReadAllAsync())
+        ChannelReader<string> events = member.EventChannel.Reader;
+        ChannelReader<BroadcastWorkItem> snapshots = member.LatestSnapshotChannel.Reader;
+        // 채널마다 기다리는 작업을 하나만 둔다. 한쪽만 깨어나도 다른 쪽 작업은 다음 바퀴에 그대로 쓴다.
+        Task<bool> eventWait = null;
+        Task<bool> snapshotWait = null;
+
+        while (true)
         {
-            try
+            while (events.TryRead(out string message))
+                await SendQueuedAsync(member, message);
+
+            if (snapshots.TryRead(out BroadcastWorkItem work))
             {
-                await SendRawAsync(member, work.Message);
+                await SendQueuedAsync(member, work.Message);
+                continue;
             }
-            catch (Exception e)
+
+            eventWait ??= events.WaitToReadAsync().AsTask();
+            snapshotWait ??= snapshots.WaitToReadAsync().AsTask();
+            await Task.WhenAny(eventWait, snapshotWait);
+
+            // 두 채널은 퇴장·서버 종료 때 함께 닫힌다. false는 닫히고 비었다는 뜻이다.
+            if (eventWait.IsCompleted)
             {
-                Console.Error.WriteLine($"[{code}] 방송 처리 예외: {e}");
+                if (await eventWait == false) return;
+                eventWait = null;
             }
+            if (snapshotWait.IsCompleted)
+            {
+                if (await snapshotWait == false) return;
+                snapshotWait = null;
+            }
+        }
+    }
+
+    private async Task SendQueuedAsync(Member member, string message)
+    {
+        try
+        {
+            await SendRawAsync(member, message);
+        }
+        catch (Exception e)
+        {
+            Console.Error.WriteLine($"[{code}] 방송 처리 예외: {e}");
         }
     }
 
@@ -480,7 +545,7 @@ public class Room
         {
             members.TryRemove(member.User.Id, out _);
             bool wasHost = relay.RemoveMember(member.User.Id);
-            member.LatestSnapshotChannel.Writer.TryComplete();
+            member.CompleteChannels();
 
             // Host가 나갔고 방에 사람이 남아 있으면 한 명을 다음 Host로 지정한다.
             // 일단 잠시 비활성화... 바로 호스트 나가면 방 터트리기

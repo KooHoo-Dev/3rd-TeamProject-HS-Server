@@ -93,7 +93,7 @@ try
             {
                 Id = "spoofed-id", X = 0.5f, Y = -0.75f,
                 IsLeftShiftHold = true, IsRightShiftHold = true,
-                IsBuildKeyHold = true, IsPressRespawn = true
+                IsBuildKeyHold = true
             });
             inputPayload["FutureInput"] = JsonNode.Parse("""{"Id":"nested-id","Modes":["new",null,true],"Large":12345678901234567890}""");
             await SendAsync(guest.Client, inputPayload, token);
@@ -102,7 +102,7 @@ try
             Check(inputs.Inputs.Count == 1 && inputs.Inputs[0].Id == "guest-id" &&
                   inputs.Inputs[0].X == 0.5f && inputs.Inputs[0].Y == -0.75f &&
                   inputs.Inputs[0].IsLeftShiftHold && inputs.Inputs[0].IsRightShiftHold &&
-                  inputs.Inputs[0].IsBuildKeyHold && inputs.Inputs[0].IsPressRespawn,
+                  inputs.Inputs[0].IsBuildKeyHold,
                 "guest input uses assigned identity and retains button values");
             Console.WriteLine("PASS guest input relay and spoofed ID replacement");
             passed++;
@@ -124,7 +124,7 @@ try
     await SendAsync(host.Client, snapshot, token);
     UnitySnapshot receivedSnapshot = await ReadAsync<UnitySnapshot>(guest.Client, "snapshot", token);
     Check(JsonNode.DeepEquals(JsonSerializer.SerializeToNode(snapshot), JsonSerializer.SerializeToNode(receivedSnapshot)),
-        "host snapshot relay must retain all Unity fields, including respawn and tutorial fields");
+        "host snapshot relay must retain all Unity fields");
     Console.WriteLine("PASS host snapshot relay with all non-default Unity DTO fields");
     passed++;
     const string futureSnapshot = """
@@ -148,6 +148,40 @@ try
         Console.WriteLine($"PASS fragmented snapshot UTF-8 at 4096-byte boundary ({unicode})");
         passed++;
     }
+
+    // Guest가 보낸 event는 Host에게 가지 않는다. 같은 수신 루프에서 먼저 처리되므로
+    // 막지 못했다면 Host는 guestEvent보다 event를 먼저 받는다.
+    await SendTextAsync(guest.Client, """{"Type":"event","Events":[{"Kind":"respawnStarted","PlayerId":"guest-id"}]}""", token);
+    JsonObject guestEvent = (JsonObject)JsonSerializer.SerializeToNode(new GuestEventMessage { Id = "spoofed-id", Kind = "respawn" });
+    guestEvent["Future"] = JsonNode.Parse("""{"Id":"nested-id","Flags":[true,null]}""");
+    await SendAsync(guest.Client, guestEvent, token);
+    string relayedGuestEvent = await ReadRawAsync(host.Client, "guestEvent", token);
+    guestEvent["Id"] = "guest-id";
+    Check(JsonNode.DeepEquals(JsonNode.Parse(relayedGuestEvent), guestEvent),
+        "guest event reaches host with server-stamped Id and unknown fields; guest event messages are dropped");
+    Console.WriteLine("PASS guest event relay to host, spoofed ID replacement, guest-sent event rejection");
+    passed++;
+
+    // 스냅샷 채널은 최신 하나만 남기지만 이벤트는 하나도 빠지면 안 된다.
+    // 이벤트와 스냅샷을 번갈아 몰아 보내도 Guest는 이벤트를 원문 그대로, 보낸 순서대로 모두 받는다.
+    string[] hostEvents = Enumerable.Range(1, 20).Select(i =>
+        $$"""{"Type":"event","Events":[{"Kind":"itemPickedUp","PlayerId":"host-id","ItemId":{{i}}}],"Future":[{{i}},null]}""").ToArray();
+    foreach (string hostEvent in hostEvents)
+    {
+        await SendTextAsync(host.Client, hostEvent, token);
+        await SendTextAsync(host.Client, futureSnapshot, token);
+    }
+    List<string> receivedEvents = new();
+    while (receivedEvents.Count < hostEvents.Length)
+    {
+        string json = await ReadRawAsync(guest.Client, null, token);
+        string type = JsonSerializer.Deserialize<TypeOnly>(json).Type;
+        if (type == "event") receivedEvents.Add(json);
+        else Check(type == "snapshot", $"unexpected message between host events: {type}");
+    }
+    Check(receivedEvents.SequenceEqual(hostEvents), "host events reach guests verbatim, without loss, in order");
+    Console.WriteLine($"PASS {hostEvents.Length} host events interleaved with snapshots arrive verbatim and in order");
+    passed++;
 
     await guest.Client.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "test done", token);
     await guestHandle.WaitAsync(token);
@@ -282,6 +316,12 @@ static async Task<T> ReadAsync<T>(WebSocket socket, string expectedType, Cancell
     return JsonSerializer.Deserialize<T>(await ReadRawAsync(socket, expectedType, token));
 }
 
+static async Task SendTextAsync(WebSocket socket, string json, CancellationToken token)
+{
+    await socket.SendAsync(Encoding.UTF8.GetBytes(json), WebSocketMessageType.Text, true, token);
+}
+
+// expectedType이 null이면 종류를 가리지 않고 다음 메시지를 읽는다.
 static async Task<string> ReadRawAsync(WebSocket socket, string expectedType, CancellationToken token)
 {
     byte[] buffer = new byte[4096];
@@ -297,7 +337,7 @@ static async Task<string> ReadRawAsync(WebSocket socket, string expectedType, Ca
 
     string json = Encoding.UTF8.GetString(message.ToArray());
     string actualType = JsonSerializer.Deserialize<TypeOnly>(json).Type;
-    if (actualType != expectedType)
+    if (expectedType != null && actualType != expectedType)
         throw new InvalidOperationException($"Expected {expectedType}; received {actualType}: {json}");
     return json;
 }

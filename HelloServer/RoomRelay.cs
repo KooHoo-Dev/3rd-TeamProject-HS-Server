@@ -54,6 +54,22 @@ public sealed class RoomRelay
         if (IsExpired || host == null || id == host || !members.TryGetValue(id, out MemberInput member))
             return false;
 
+        Interlocked.Exchange(ref member.Latest, ReplaceId(json, id));
+        return true;
+    }
+
+    // Guest event goes to the host as is, with Id stamped by the server. Null means drop it.
+    public string StampGuestEvent(string id, string json)
+    {
+        string host = HostId;
+        if (IsExpired || host == null || id == host || !members.ContainsKey(id))
+            return null;
+        return ReplaceId(json, id);
+    }
+
+    // Keeps every field except a top-level Id, then writes the sender's real Id.
+    private static string ReplaceId(string json, string id)
+    {
         using JsonDocument document = JsonDocument.Parse(json);
         using MemoryStream stream = new();
         using (Utf8JsonWriter writer = new(stream))
@@ -66,8 +82,7 @@ public sealed class RoomRelay
             writer.WriteString("Id", id);
             writer.WriteEndObject();
         }
-        Interlocked.Exchange(ref member.Latest, Encoding.UTF8.GetString(stream.ToArray()));
-        return true;
+        return Encoding.UTF8.GetString(stream.ToArray());
     }
 
     // Exchange preserves the existing latest-input-per-member tick semantics.

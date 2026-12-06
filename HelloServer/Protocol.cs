@@ -38,8 +38,6 @@ namespace HelloServer
         
         public bool IsLeftGrab { get; set; }
         public bool IsRightGrab { get; set; }
-        public bool IsFKeyPressed { get; set; }
-        public bool IsRespawnPressed { get; set; }
     }
 
     public class PartState
@@ -48,10 +46,6 @@ namespace HelloServer
         public float Y { get; set; }
         
         public Rotation Rotation { get; set; }
-
-        public int TutorialReadyCount { get; set; }
-        public int TutorialTotalCount { get; set; }
-        public bool IsStartButtonPressed { get; set; }
     }
 
     public class Rotation
@@ -113,7 +107,6 @@ namespace HelloServer
         public bool IsLeftShiftHold { get; set; }
         public bool IsRightShiftHold { get; set; }
         public bool IsBuildKeyHold { get; set; } // 아직 건설 키 확정이 아니라 명시는 안 함
-        public bool IsPressRespawn { get; set; }
     }
 
     public class GuestInputGroupMessage
@@ -149,6 +142,36 @@ namespace HelloServer
         public bool IsTutorialEnd { get; set; }
     }
     
+
+    // 한 번만 일어나는 일(연출·리스폰 시작 등). 늦게 들어온 사람에게 필요한 값은 스냅샷에 둔다.
+    // Kind마다 쓰는 칸만 채운다.
+    //  respawnStarted : PlayerId
+    //  itemPickedUp   : PlayerId, ItemId
+    //  fishSmashed    : WorldItemId, Pitch
+    public class GameEvent
+    {
+        public string Kind { get; set; }
+        public string PlayerId { get; set; }
+        public int ItemId { get; set; }
+        public int WorldItemId { get; set; }
+        public float Pitch { get; set; }
+    }
+
+    // Host -> 서버 -> Guest. 서버는 원문 그대로, 빠짐없이, 보낸 순서대로, 스냅샷보다 먼저 전달한다.
+    public class EventMessage
+    {
+        public string Type { get; set; } = "event";
+        public GameEvent[] Events { get; set; }
+    }
+
+    // Guest -> 서버 -> Host. 서버가 Id를 보낸 사람으로 바꿔 넣는다.
+    //  respawn : 리스폰 요청
+    public class GuestEventMessage
+    {
+        public string Type { get; set; } = "guestEvent";
+        public string Id { get; set; }
+        public string Kind { get; set; }
+    }
 
     #endregion
 

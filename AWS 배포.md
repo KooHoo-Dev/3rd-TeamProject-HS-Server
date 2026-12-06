@@ -1,7 +1,7 @@
 # AWS 배포 — 내 서버로 운영하기
 
 강사 서버 대신 내 AWS 계정의 EC2 한 대로 HelloServer를 운영한다. 흐름은 강사 서버와 같다.
-**코드는 GitHub에 올리고, 서버는 `deploy.sh` 한 줄로 GitHub 최신 코드를 받아 스스로 빌드·재시작한다.**
+**코드는 GitHub에 올리고, 서버는 `deploy` 한 줄로 GitHub 최신 코드를 받아 스스로 빌드·재시작한다.**
 
 > (가정) 표시는 아직 정하지 않은 값이다. 정하면 이 문서와 `appsettings.json`을 같이 고친다.
 
@@ -87,8 +87,11 @@ sudo cp ~/server/deploy/helloserver.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable helloserver        # 부팅(EventBridge 시작) 때마다 자동 실행
 chmod +x ~/server/deploy/deploy.sh
-~/server/deploy/deploy.sh                # 첫 배포
+sudo ln -sf ~/server/deploy/deploy.sh /usr/local/bin/deploy   # 어디서나 `deploy`로 부른다
+deploy                                   # 첫 배포
 ```
+
+`/usr/local/bin/deploy`는 레포 안 `deploy.sh`를 가리키는 바로가기(심볼릭 링크)다. `git pull`로 스크립트가 바뀌어도 다시 만들 필요가 없다.
 
 ## 4. 배포 (매번)
 
@@ -97,8 +100,8 @@ chmod +x ~/server/deploy/deploy.sh
 git push
 
 # 서버 터미널 (ssh ubuntu@<주소>)
-~/server/deploy/deploy.sh                         # main 브랜치
-~/server/deploy/deploy.sh feature/aws-admission   # 다른 브랜치 시험
+deploy                          # main 브랜치
+deploy feature/aws-admission    # 다른 브랜치 시험
 ```
 
 끝나면 이렇게 나온다.
@@ -152,7 +155,7 @@ git push
 ## 8. 확인 목록
 
 - [ ] 등록 안 한 컴퓨터에서 `ssh ubuntu@<주소>` → `Permission denied (publickey)`
-- [ ] `~/server/deploy/deploy.sh` → `[OK]`와 `ws://` 주소
+- [ ] `deploy` → `[OK]`와 `ws://` 주소
 - [ ] Unity `RoomClient.url`을 그 주소로 바꾸고 두 대로 입장·플레이·퇴장
 - [ ] `MaxConnections: 1`로 배포 → 두 번째 접속이 메인 메뉴에서 「대기 1번째…」 → 첫 번째가 나가면 입장
 - [ ] `DailyCloseTime`을 몇 분 뒤로 두고 배포 → 게임 화면 「서버 종료까지 m:ss」 → 종료 뒤 메인 메뉴

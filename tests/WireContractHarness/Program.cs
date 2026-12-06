@@ -170,7 +170,7 @@ finally
     room.StopWriteToAllChannel();
 }
 
-RoomHub hub = new(30, 0);
+RoomHub hub = new(30, 0, new ServerAdmission(100));
 using (SocketPair expiringHost = await SocketPair.ConnectAsync(token))
 using (SocketPair expiringGuest = await SocketPair.ConnectAsync(token))
 {
@@ -195,6 +195,51 @@ using (SocketPair rejoiningHost = await SocketPair.ConnectAsync(token))
     await rejoiningHost.Client.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "done", token);
     await rejoiningHandle.WaitAsync(token);
     Console.WriteLine("PASS RoomHub same-code rejoin creates fresh room and host");
+    passed++;
+}
+
+// Server-wide seat limit: the second connection waits in the queue until the first leaves.
+RoomHub fullHub = new(30, 0, new ServerAdmission(1));
+using (SocketPair seated = await SocketPair.ConnectAsync(token))
+using (SocketPair waiting = await SocketPair.ConnectAsync(token))
+{
+    Task seatedHandle = fullHub.HandleAsync("FULL", seated.Server, token);
+    await SendAsync(seated.Client, new HelloMessage { NickName = "Seated" }, token);
+    await ReadAsync<WelcomeMessage>(seated.Client, "welcome", token);
+    Task waitingHandle = fullHub.HandleAsync("FULL", waiting.Server, token);
+    await SendAsync(waiting.Client, new HelloMessage { NickName = "Waiting" }, token);
+    QueuedMessage queued = await ReadAsync<QueuedMessage>(waiting.Client, "queued", token);
+    Check(queued.Position == 1, "full server puts the next connection at queue position 1");
+    await seated.Client.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "free the seat", token);
+    await seatedHandle.WaitAsync(token);
+    WelcomeMessage admitted = await ReadAsync<WelcomeMessage>(waiting.Client, "welcome", token);
+    Check(admitted.User.IsHost, "queued connection enters after the seat is released and reads its buffered hello");
+    await waiting.Client.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "done", token);
+    await waitingHandle.WaitAsync(token);
+    Console.WriteLine("PASS admission queue waits for a free seat");
+    passed++;
+}
+
+// Close notice: players in rooms hear the countdown, new connections are refused.
+RoomHub closingHub = new(30, 0, new ServerAdmission(100));
+using (SocketPair player = await SocketPair.ConnectAsync(token))
+using (SocketPair late = await SocketPair.ConnectAsync(token))
+{
+    Task playerHandle = closingHub.HandleAsync("CLOSE", player.Server, token);
+    await SendAsync(player.Client, new HelloMessage { NickName = "Player" }, token);
+    await ReadAsync<WelcomeMessage>(player.Client, "welcome", token);
+    await closingHub.NotifyServerClosingAsync(DateTimeOffset.UtcNow.AddMinutes(10));
+    ServerClosingMessage notice = await ReadAsync<ServerClosingMessage>(player.Client, "serverClosing", token);
+    Check(notice.SecondsLeft > 590 && notice.SecondsLeft <= 600, "players in rooms receive the seconds left");
+    Task lateHandle = closingHub.HandleAsync("LATE", late.Server, token);
+    ServerClosingMessage refused = await ReadAsync<ServerClosingMessage>(late.Client, "serverClosing", token);
+    WebSocketReceiveResult closeFrame = await late.Client.ReceiveAsync(new ArraySegment<byte>(new byte[16]), token);
+    Check(refused.SecondsLeft > 0 && closeFrame.MessageType == WebSocketMessageType.Close &&
+          late.Client.CloseStatusDescription == "Server Closing", "new connection is refused with notice and Close");
+    await lateHandle.WaitAsync(token);
+    await player.Client.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "done", token);
+    await playerHandle.WaitAsync(token);
+    Console.WriteLine("PASS close notice reaches rooms and refuses new connections");
     passed++;
 }
 Console.WriteLine($"PASS {passed} checks");

@@ -184,6 +184,21 @@ namespace HelloServer
         public string Text { get; set; }
     }
 
+    // 서버 동시 접속이 꽉 차서 기다리는 중. 자리가 나면 이어서 welcome이 온다.
+    public class QueuedMessage
+    {
+        public string Type { get; set; } = "queued";
+        public int Position { get; set; } // 대기 순번. 1이면 다음 차례
+    }
+
+    // 서버가 곧 꺼진다. 이 뒤로 새 입장은 받지 않는다.
+    public class ServerClosingMessage
+    {
+        public string Type { get; set; } = "serverClosing";
+        public int SecondsLeft { get; set; } // 꺼질 때까지 남은 초. 0이면 지금 꺼지는 중
+    }
+
+
     #endregion
         
 }

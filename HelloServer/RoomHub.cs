@@ -28,15 +28,18 @@ public class RoomHub
 
     private readonly int broadcastPerSecond;
     private readonly int logMovesPerSecond;
+    // 서버 전체 동시 접속 상한·대기열·종료 예고. 방에 들어가기 전에 자리를 받는다.
+    private readonly ServerAdmission admission;
 
     private readonly object gate = new object();
 
     private int lastId;
 
-    public RoomHub(int broadcastPerSecond, int logMovesPerSecond)
+    public RoomHub(int broadcastPerSecond, int logMovesPerSecond, ServerAdmission admission)
     {
         this.broadcastPerSecond = broadcastPerSecond;
         this.logMovesPerSecond = logMovesPerSecond;
+        this.admission = admission;
     }
 
     #region 방 관리 함수들(찾기, 지우기)
@@ -105,11 +108,45 @@ public class RoomHub
     // 아래의 비동기 함수는 한 사람의 접속부터 끊김까지
     // 방을 찾아 넘기고, 끝나면 뒷정리하는 함수 입니다.
     // (RoomHub -> Room의 함수를 호출)
-    public async Task HandleAsync(string code, 
+    public async Task HandleAsync(string code,
         WebSocket socket, CancellationToken token)
     {
+        // 1. 서버 전체 자리를 받는다. 꽉 찼으면 대기열에서 기다린다.
+        bool hasSeat;
+        try
+        {
+            hasSeat = await admission.WaitForSeatAsync(socket, token);
+        }
+        catch (Exception e) when (e is WebSocketException || e is OperationCanceledException)
+        {
+            // 기다리다 나갔다(창을 닫음·서버 종료). 흔한 일
+            Console.WriteLine($"[Admission][{code}] 대기 중 연결 끊김 : {e.GetType().Name}");
+            socket.Dispose();
+            return;
+        }
+
+        if (hasSeat == false)
+        {
+            // 서버가 꺼지는 중이라 돌려보냈다.
+            socket.Dispose();
+            return;
+        }
+
+        // 2. 방에 들어간다. 연결이 끝나면 서버 자리를 돌려준다.
+        try
+        {
+            await EnterRoomAsync(code, socket, token);
+        }
+        finally
+        {
+            admission.ReleaseSeat();
+        }
+    }
+
+    private async Task EnterRoomAsync(string code, WebSocket socket, CancellationToken token)
+    {
         Room room = Enter(code);
-        
+
         // null을 리턴했으면 방코드가 유효하지 않거나 인원 제한이 터진것
         if (room == null)
         {
@@ -133,6 +170,30 @@ public class RoomHub
             // room.HandleAsync는 유저가 퇴장할때 끝납니다.
             Leave(code);
         }
+    }
+
+    // 서버 종료 예고. 새 입장을 막고, 지금 방에 있는 모든 사람에게 남은 시간을 알린다.
+    public async Task NotifyServerClosingAsync(DateTimeOffset closeAt)
+    {
+        admission.StartClosing(closeAt);
+        ServerClosingMessage message = new ServerClosingMessage { SecondsLeft = admission.SecondsUntilClose() };
+
+        List<Room> rooms = new List<Room>();
+        lock (gate)
+        {
+            foreach (Entry entry in entries.Values)
+            {
+                rooms.Add(entry.Room);
+            }
+        }
+
+        List<Task> sending = new List<Task>();
+        foreach (Room room in rooms)
+        {
+            sending.Add(room.SendToAllAsync(message));
+        }
+        await Task.WhenAll(sending);
+        Console.WriteLine($"[Admission] 방 {rooms.Count}개에 종료 예고 전송. 남은 {message.SecondsLeft}초");
     }
 
     public async Task SendGuestInputsToHostLoopAsync(CancellationToken token)

@@ -1,0 +1,19 @@
+# WGO HelloServer systemd 서비스. 설치: sudo cp ~/server/deploy/helloserver.service /etc/systemd/system/
+[Unit]
+Description=WGO HelloServer
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=ubuntu
+WorkingDirectory=/home/ubuntu/helloserver
+ExecStart=/usr/bin/dotnet /home/ubuntu/helloserver/HelloServer.dll
+# 포트는 여기서 정한다. 코드의 app.Run()은 비워 둔다.
+Environment=ASPNETCORE_URLS=http://0.0.0.0:5000
+Environment=DOTNET_ENVIRONMENT=Production
+Restart=on-failure
+# 정지(SIGTERM) 때 서버가 남은 0초 알림을 보내고 끝낼 시간을 준다.
+TimeoutStopSec=15
+
+[Install]
+WantedBy=multi-user.target

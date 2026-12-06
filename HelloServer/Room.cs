@@ -439,6 +439,12 @@ public class Room
         return member;
     }
 
+    // 방 안 모두에게 바로 보낸다. 서버 종료 예고처럼 방 밖(RoomHub)에서 알릴 때 쓴다.
+    public Task SendToAllAsync(object message)
+    {
+        return BroadcastNowAsync(message, null);
+    }
+
     private async Task BroadcastNowAsync(object message, string exceptId)
     {
         List<Task> tasks = new List<Task>();

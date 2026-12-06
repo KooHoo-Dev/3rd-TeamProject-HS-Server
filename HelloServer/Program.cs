@@ -43,11 +43,23 @@ public class Program
         // 앱의 구성에 값을 가져온다 "Room:LogMovesPerSecond" 키의 값을, 없다면 1을 넣는다
         int logMoves = app.Configuration.GetValue("Room:LogMovesPerSecond", 1);
         
+        // 서버 운영 상한. 비워 두면 기본값.
+        // MaxConnections: 서버 전체 동시 접속. 넘으면 대기열에서 기다린다.
+        // DailyCloseTime: 매일 서버가 꺼지는 시각("02:00"). 비워 두면 종료 예고를 안 한다.
+        // 실제 인스턴스 정지는 AWS EventBridge 일정이 하므로 두 시각을 같게 맞춘다.
+        int maxConnections = app.Configuration.GetValue("Server:MaxConnections", 16);
+        string dailyCloseTime = app.Configuration.GetValue("Server:DailyCloseTime", "");
+        string timeZoneId = app.Configuration.GetValue("Server:TimeZone", "Asia/Seoul");
+        int closeNoticeMinutes = app.Configuration.GetValue("Server:CloseNoticeMinutes", 10);
+
         // 서버에 방을 추가해 줍시다.
-        RoomHub hub = new RoomHub(perSecond, logMoves);
-        
+        ServerAdmission admission = new ServerAdmission(maxConnections);
+        RoomHub hub = new RoomHub(perSecond, logMoves, admission);
+
         app.UseWebSockets();
         app.MapGet("/ping", () => "pong");
+        // 접속 전에 열려 있는지, 몇 명이 기다리는지 확인한다.
+        app.MapGet("/status", () => admission.GetStatus());
 
         // 방으로 들어오는 문
         // 여기서 await하는 동안 그 사람의 연결이 살아있습니다.
@@ -87,12 +99,59 @@ public class Program
         // _ : 반환형이 있지만 안쓸때 언더바 사용함
         // _ = hub.BroadcastLoopAsync(app.Lifetime.ApplicationStopped);
         _ = hub.SendGuestInputsToHostLoopAsync(app.Lifetime.ApplicationStopped);
-        
+
+        // 매일 종료 시각 전에 예고한다.
+        if (string.IsNullOrWhiteSpace(dailyCloseTime) == false)
+        {
+            TimeZoneInfo timeZone = TimeZoneInfo.FindSystemTimeZoneById(timeZoneId);
+            _ = DailyCloseNoticeAsync(hub, TimeOnly.Parse(dailyCloseTime), timeZone,
+                closeNoticeMinutes, app.Lifetime.ApplicationStopping);
+        }
+
+        // 인스턴스 정지(SIGTERM)·예산 초과 정지처럼 예고 없이 꺼질 때도 남은 0초를 알리고 끝낸다.
+        // 알림은 최대 3초만 기다린다. 그 뒤 Kestrel이 연결을 끊는다.
+        app.Lifetime.ApplicationStopping.Register(() =>
+        {
+            hub.NotifyServerClosingAsync(DateTimeOffset.UtcNow).Wait(TimeSpan.FromSeconds(3));
+        });
+
         // 어느 주소로 찾아오면 되는지 한번 출력함
         // (강의장에서 서버 실행했을때 주소 확인용)
         Announce(perSecond, logMoves);
         
         app.Run();
+    }
+
+    // 다음 종료 시각 noticeMinutes분 전까지 기다렸다가 종료 예고를 보낸다.
+    // 이미 예고 시간 안에 켜졌으면 바로 보낸다.
+    private static async Task DailyCloseNoticeAsync(RoomHub hub, TimeOnly closeTime,
+        TimeZoneInfo timeZone, int noticeMinutes, CancellationToken token)
+    {
+        DateTimeOffset closeAt = NextCloseAt(closeTime, timeZone);
+        TimeSpan untilNotice = closeAt.AddMinutes(-noticeMinutes) - DateTimeOffset.UtcNow;
+        Console.WriteLine($"[Admission] 종료 시각 {closeAt:yyyy-MM-dd HH:mm zzz}, {noticeMinutes}분 전에 예고");
+
+        try
+        {
+            if (untilNotice > TimeSpan.Zero)
+                await Task.Delay(untilNotice, token);
+            await hub.NotifyServerClosingAsync(closeAt);
+        }
+        catch (OperationCanceledException)
+        {
+            // 예고 전에 서버가 꺼지는 중. ApplicationStopping 알림이 대신 간다.
+        }
+    }
+
+    // 지금 이후 가장 가까운 종료 시각(그 지역 시간 기준).
+    private static DateTimeOffset NextCloseAt(TimeOnly closeTime, TimeZoneInfo timeZone)
+    {
+        DateTimeOffset now = TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow, timeZone);
+        DateTime todayClose = now.Date + closeTime.ToTimeSpan();
+        DateTimeOffset closeAt = new DateTimeOffset(todayClose, timeZone.GetUtcOffset(todayClose));
+        if (closeAt <= now)
+            closeAt = closeAt.AddDays(1);
+        return closeAt;
     }
 
     // 수업에서 안한 함수

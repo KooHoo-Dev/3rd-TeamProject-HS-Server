@@ -16,7 +16,7 @@
  │
  └─ 유니티 ── ws://<고정 주소>:5000/room?code=ABCD ──▶ HelloServer (systemd: helloserver)
 
-EventBridge Scheduler ── 매일 10:00 시작 / 02:00 정지 (가정)
+EventBridge Scheduler ── 매일 10:00 시작 / 02:00 정지
 AWS Budgets ── 80%·100% 메일, 100%에서 인스턴스 정지
 ```
 
@@ -53,7 +53,7 @@ ssh-keygen -t ed25519 -C "내이름-PC"
 | 보안 그룹 인바운드 | `22/tcp`: 열쇠 인증만 받으므로 어디서나 / 더 막으려면 내 IP만 (가정: 어디서나). `5000/tcp`: 0.0.0.0/0 (게임 접속) |
 | 종료 동작 | 「Shutdown behavior: Stop」 |
 
-**주소 고정**: 정지했다 켜면 공인 IP가 바뀐다. Elastic IP를 붙이면 `ws://<Elastic IP>:5000/room`이 고정된다. 공인 IPv4는 시간당 요금이 붙으므로 비용에 넣는다 (가정: Elastic IP 사용).
+**주소 고정**: 정지했다 켜면 공인 IP가 바뀐다. Elastic IP를 붙이면 `ws://<Elastic IP>:5000/room`이 고정된다. 공인 IPv4는 시간당 요금이 붙으므로 비용에 넣는다(인스턴스를 꺼도 붙는다).
 
 ## 3. 서버 준비 (SSH, 한 번)
 
@@ -129,7 +129,7 @@ deploy feature/aws-admission    # 다른 브랜치 시험
 | 키 | 기본값 | 뜻 |
 |---|---|---|
 | `MaxConnections` | 16 (가정: 방 4개 × 4명) | 서버 전체 동시 접속. 넘으면 대기열(`queued`) |
-| `DailyCloseTime` | `""` (꺼짐) | 매일 꺼지는 시각. 운영 서버는 `"02:00"` (가정) |
+| `DailyCloseTime` | `""` (꺼짐) | 매일 꺼지는 시각. 운영 서버는 `"02:00"`(`appsettings.Production.json`) |
 | `TimeZone` | `Asia/Seoul` | `DailyCloseTime`의 기준 시간대 |
 | `CloseNoticeMinutes` | 10 | 종료 몇 분 전에 예고(`serverClosing`)하고 새 입장을 막을지 |
 
@@ -139,14 +139,15 @@ deploy feature/aws-admission    # 다른 브랜치 시험
 
 | 일정 | cron (시간대 Asia/Seoul) | 대상 |
 |---|---|---|
-| `wgo-start` | `cron(0 10 * * ? *)` (가정) | 「EC2 StartInstances」, 인스턴스 ID |
-| `wgo-stop` | `cron(0 2 * * ? *)` (가정) | 「EC2 StopInstances」, 인스턴스 ID |
+| `wgo-start` | `cron(0 10 * * ? *)` | 「EC2 StartInstances」, 인스턴스 ID |
+| `wgo-stop` | `cron(0 2 * * ? *)` | 「EC2 StopInstances」, 인스턴스 ID |
 
 콘솔이 실행 역할(IAM role)을 만들어 준다. 켜질 때 `helloserver`는 마지막으로 배포한 빌드로 자동 실행된다(다시 배포할 필요 없음).
 
 ## 7. 비용 상한 — AWS Budgets (콘솔, 한 번)
 
-1. 「Billing → Budgets → Create budget → Cost budget」, 월 예산 (가정: 10 USD).
+1. 「Billing → Budgets → Create budget → Cost budget」, 월 예산 15 USD.
+   - 어림 비용(서울 온디맨드): 고정비(공인 IPv4 약 3.65 + 16 GB 디스크 약 1.5) 약 5 USD + `t4g.small` 하루 16시간 약 10 USD. 첫 달 「Bills」로 실제 금액을 확인하고 운영 시간을 조정한다.
 2. 알림: 실제 비용 80%, 100%에 메일.
 3. 「Budget actions」: 100%에서 「Stop EC2 instances」, 대상 인스턴스 선택. 콘솔 안내대로 실행 역할을 만든다.
 

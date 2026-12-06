@@ -38,6 +38,8 @@ namespace HelloServer
         
         public bool IsLeftGrab { get; set; }
         public bool IsRightGrab { get; set; }
+        public bool IsFKeyPressed { get; set; }
+        public bool IsRespawnPressed { get; set; }
     }
 
     public class PartState
@@ -46,6 +48,10 @@ namespace HelloServer
         public float Y { get; set; }
         
         public Rotation Rotation { get; set; }
+
+        public int TutorialReadyCount { get; set; }
+        public int TutorialTotalCount { get; set; }
+        public bool IsStartButtonPressed { get; set; }
     }
 
     public class Rotation

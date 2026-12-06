@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Program.cs" />
+    <Compile Include="RelayChecks.cs" />
+    <ProjectReference Include="../../HelloServer/HelloServer.csproj" />
+    <ProjectReference Include="UnityProtocol/UnityProtocol.csproj" Aliases="UnityWire" />
+  </ItemGroup>
+</Project>

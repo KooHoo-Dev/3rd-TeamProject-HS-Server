@@ -43,7 +43,6 @@ public class Room
         public int RejectedSnapshotsSinceLog;
         public int InputsSinceLog;
 
-        public GuestInputMessage LastInput;
         public int SendFailed;
         
         // 보낼때 여러메시지를 동시에 보내지 않기 위에
@@ -63,7 +62,7 @@ public class Room
                 });
     }
 
-    public readonly record struct BroadcastWorkItem(object Message, string ExceptId);
+    public readonly record struct BroadcastWorkItem(string Message, string ExceptId);
     
     // race condition이 일어나도 여러 쓰레드에서 동시적으로
     // 참조 하여 읽을 수 있는 딕셔너리 입니다. 일반적인 Dictionary를 쓰면
@@ -71,6 +70,7 @@ public class Room
     // 여러 쓰레드에서 동시에 사용하더라도 딕셔너리의 한 상태를 유지 시킬 수 있는
     // 안정성이 보장된 딕셔너리 입니다.
     private readonly ConcurrentDictionary<string, Member> members = new();
+    private readonly RoomRelay relay = new();
 
     // 들어오고 나가는 메시지 처리(일)을 한줄로 세우는 자물쇠 입니다.
     // lock블록이 await가 안먹어서 사용합니다.
@@ -86,8 +86,6 @@ public class Room
     private DateTime lastSnapshotLogAt;
     private int stateBroadcastsSinceLog;
     private DateTime lastStateBroadcastLogAt;
-    private SnapshotMessage lastSnapshot;
-    private volatile bool roomExpired;
 
     public bool IsEmpty => members.IsEmpty;
     
@@ -110,12 +108,8 @@ public class Room
     // 현재 방의 Host를 찾는다.
     private Member GetHost()
     {
-        foreach (Member member in members.Values)
-        {
-            if (member.User.IsHost) return member;
-        }
-
-        return null;
+        string hostId = relay.HostId;
+        return hostId != null && members.TryGetValue(hostId, out Member host) ? host : null;
     }
 
     #region 듣기
@@ -129,14 +123,7 @@ public class Room
         (WebSocket socket, CancellationToken token)
     {
         byte[] buffer = new byte[4096];
-        StringBuilder builder = new StringBuilder();
-        // StringBuilder?
-        // : 여러 문자들을 이어붙힐때 사용하는 객체. string은 각각 개별로
-        // 생성되는 별도의 객체임("a" + "b" + "c" = "abc" 이런식이면 총 string 4개가 생성됨)
-        // StringBuilder를 사용하게 되면 하나의 스트링 객체를 이어 붙힐 수 있게 됨.
-        // 예전에 유니티에서도 많이 썼었음.
-        // TMP_Text text 객체에게 text.SetText("abc"); 하면 내부에서 StringBuilder를
-        // 이용해서 문자열을 취합해 줍니다. 최적화된 "문자열 계산기"라고 생각하면 됩니다
+        using MemoryStream message = new();
 
         while (true)
         {
@@ -152,11 +139,10 @@ public class Room
                 socket.Dispose();
                 return null;
             }
-            // 일단 메세지가 도착을 했으면 StringBuilder에 이어 붙혀 줍니다. 
-            builder.Append(Encoding.UTF8.GetString(buffer, 0, result.Count));
-            // 메세지가 끝났니?. 끝났다면
-            // StringBuilder.ToString을 호출해서 String을 생성하여 반환합니다. 
-            if (result.EndOfMessage) return builder.ToString();
+            // UTF-8 문자는 수신 조각 경계에서 나뉠 수 있으므로 바이트를 먼저 모읍니다.
+            message.Write(buffer, 0, result.Count);
+            // 전체 메시지가 완성된 뒤 한 번만 문자열로 변환합니다.
+            if (result.EndOfMessage) return Encoding.UTF8.GetString(message.ToArray());
             
             // 아니라면 다시 루프를 반복합니다
         }
@@ -169,7 +155,7 @@ public class Room
         while (token.IsCancellationRequested == false)
         {
             // 호스트가 방 폭파시켰으면
-            if (roomExpired)
+            if (relay.IsExpired)
             {
                 Console.WriteLine($"[RoomExpired] [{code}] {member.User.NickName}({member.User.Id})({(member.User.IsHost ? "Host" : "Guest")}) 방 만료. 접속 해제.");
                 await member.Socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "Room Expired", CancellationToken.None);
@@ -205,37 +191,22 @@ public class Room
     // Guest가 보낸 입력을 Room 자체적으로 저장한다
     private void HandleInputAsync(Member member, string text)
     {
-        // Host의 입력은 자기 자신에게 다시 보내지 않는다.
-        if (member.User.IsHost) return;
-
-        Member host = GetHost();
-        // Host가 없으면 이번 입력은 무시한다.
-        if (host == null) return;
-
-        GuestInputMessage input = JsonSerializer.Deserialize<GuestInputMessage>(text);
-        // 클라이언트가 보낸 ID는 믿지 않고 현재 Member의 ID를 사용한다.
-        input.Id = member.User.Id;
-        
-        // 게스트 입력값 저장
-        member.LastInput = input;
-        LogGuestInput(member, input);
+        if (relay.StoreGuestInput(member.User.Id, text)) LogGuestInput(member);
     }
 
     // Host가 보낸 Snapshot을 같은 방의 Guest들에게 바로 전달한다.
     private Task HandleSnapshotAsync(Member member, string text)
     {
         // Guest는 authoritative Snapshot을 전달할 수 없다.
-        if (member.User.IsHost == false)
+        if (member.User.Id != relay.HostId)
         {
             LogRejectedSnapshot(member);
             return Task.CompletedTask;
         }
 
-        SnapshotMessage snapshot = JsonSerializer.Deserialize<SnapshotMessage>(text);
-        lastSnapshot = snapshot;
         // 송신 Host를 제외한 나머지 Member에게만 전달한다.
-        LogSnapshot(member, snapshot);
-        EnqueueSnapshot(snapshot, member.User.Id);
+        LogSnapshot(member);
+        EnqueueSnapshot(text, member.User.Id);
         return Task.CompletedTask;
     }
 
@@ -244,14 +215,12 @@ public class Room
     #region 뿌리기
 
     // 메시지를 방송 큐에 넣는다. 호출자는 네트워크 전송을 기다리지 않는다.
-    private void EnqueueSnapshot(object message, string exceptId = null)
+    private void EnqueueSnapshot(string message, string senderId)
     {
-        foreach (Member member in members.Values)
+        foreach (string id in relay.SnapshotRecipients(senderId))
         {
-            if (member.User.Id == exceptId)
-                continue;
-            
-            if (member.LatestSnapshotChannel.Writer.TryWrite(new BroadcastWorkItem(message, exceptId)) == false)
+            if (!members.TryGetValue(id, out Member member)) continue;
+            if (member.LatestSnapshotChannel.Writer.TryWrite(new BroadcastWorkItem(message, senderId)) == false)
                 Console.Error.WriteLine($"[{code}] 종료된 방송 큐에 메시지를 넣으려 했습니다.");
         }
     }
@@ -265,7 +234,7 @@ public class Room
         {
             try
             {
-                await SendAsync(member, work.Message);
+                await SendRawAsync(member, work.Message);
             }
             catch (Exception e)
             {
@@ -359,22 +328,11 @@ public class Room
         // hello 쪽 핸들이 끝나고 얘가 실행되어야하는데 이전에 바로 실행되버리는 서순 문제
         if (host == null) return;
 
-        GuestInputGroupMessage inputGroup = new GuestInputGroupMessage();
-        foreach (Member member in members.Values)
-        {
-            if (member.User.IsHost) continue;
+        string inputGroup = relay.DrainGuestInputs();
+        if (inputGroup == null) return;
 
-            GuestInputMessage input =
-                Interlocked.Exchange(ref member.LastInput, null);
-
-            if (input != null)
-                inputGroup.Inputs.Add(input);
-        }
-
-        if (inputGroup.Inputs.Count == 0) return;
-
-        LogGuestInputGroup(host, inputGroup);
-        await SendAsync(host, inputGroup); 
+        LogGuestInputGroup(host);
+        await SendRawAsync(host, inputGroup);
     }
     
     #endregion
@@ -429,9 +387,6 @@ public class Room
         member.User.G = hello.G;
         member.User.B = hello.B;
 
-        // BroadcastMemberQueueLoopAsync가 메인 Handle과 독립적으로 실행되게 유도
-        _ = SendMemberChannelLoopAsync(member);
-        
         // 들어오고 나가는 일은 한사람에 한명씩 해야합니다.
         // 사람이 들어오면 현재 방에 있는 멤버들에게도 메시지를 보내줘야겠죠?
         // 그래서 여기서도 lock을 걸어줘야 하는데 await이기 때문에
@@ -440,8 +395,13 @@ public class Room
 
         try
         {
+            if (relay.IsExpired)
+            {
+                await socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "Room Expired", CancellationToken.None);
+                return null;
+            }
             // 방에 처음 들어오는 Member가 Host가 된다.
-            member.User.IsHost = members.IsEmpty;
+            member.User.IsHost = relay.HostId == null;
             // 누군가가 hello 메시지를 보냈으면
             // welcome 메시지를 이용해서
             // 현재 방 사람들을 접속한 유저에게 전송하고,
@@ -457,11 +417,17 @@ public class Room
             welcome.User = member.User; // 서버에서 생성한 유저 정보를 접속자에게 보낸다
             welcome.Users = already.ToArray(); // 현재 방에 있는 유저들 정보를 보낸다
             await SendAsync(member, welcome);
+            // SendRawAsync reports expected send failures through SendFailed.
+            // Commit membership only after the welcome was actually sent.
+            if (Volatile.Read(ref member.SendFailed) != 0 || socket.State != WebSocketState.Open)
+                return null;
 
+            relay.AddMember(member.User.Id);
             members[member.User.Id] = member;
+            _ = SendMemberChannelLoopAsync(member);
             // join 메시지를 뿌린다. 접속자인 member 에게는 보내지 않는다
             // 
-            await BroadcastNowAsync(welcome, member.User.Id);
+            await BroadcastNowAsync(new JoinMessage { User = member.User }, member.User.Id);
             // EnqueueSnapshot(new JoinMessage { User = member.User }, member.User.Id);
         }
         finally
@@ -507,6 +473,8 @@ public class Room
         try
         {
             members.TryRemove(member.User.Id, out _);
+            bool wasHost = relay.RemoveMember(member.User.Id);
+            member.LatestSnapshotChannel.Writer.TryComplete();
 
             // Host가 나갔고 방에 사람이 남아 있으면 한 명을 다음 Host로 지정한다.
             // 일단 잠시 비활성화... 바로 호스트 나가면 방 터트리기
@@ -519,10 +487,9 @@ public class Room
             //     }
             // }
             // 나간 사람이 호스트이면
-            if (member.User.IsHost)
+            if (wasHost)
             {
                 Console.WriteLine($"[RoomExpired] [{code}] {member.User.NickName}({member.User.Id})({(member.User.IsHost ? "Host" : "Guest")}) 호스트가 나가서 방 폭파");
-                roomExpired = true;
                 roomExpiredCancellation.Cancel();
             }
 
@@ -582,7 +549,7 @@ public class Room
     #endregion
     
     // Guest Input은 자주 들어오므로 사람마다 일정 간격으로 요약해서 출력한다.
-    private void LogGuestInput(Member member, GuestInputMessage input)
+    private void LogGuestInput(Member member)
     {
         if (logMovesPerSecond <= 0) return;
 
@@ -595,8 +562,6 @@ public class Room
 
         Console.WriteLine(
             $"{HandleLog}[{code}] Guest {member.User.NickName}({member.User.Id}) Input " +
-            $"({input.X,7:F2}, {input.Y,7:F2}) " +
-            $"LShift:{input.IsLeftShiftHold} RShift:{input.IsRightShiftHold}  " +
             $"최근 {seconds:F1}초에 {member.InputsSinceLog}번 수신");
 
         member.InputsSinceLog = 0;
@@ -604,7 +569,7 @@ public class Room
     }
 
     // Host에게 실제로 보낸 Input Group만 Room 단위로 요약해서 출력한다.
-    private void LogGuestInputGroup(Member host, GuestInputGroupMessage inputGroup)
+    private void LogGuestInputGroup(Member host)
     {
         if (logMovesPerSecond <= 0) return;
 
@@ -617,7 +582,7 @@ public class Room
 
         Console.WriteLine(
             $"{InputTickLog}[{code}] Host {host.User.NickName}({host.User.Id})에게 " +
-            $"Guest Input Group 전달: Guest {inputGroup.Inputs.Count}명, " +
+            $"Guest Input Group 전달: " +
             $"최근 {seconds:F1}초에 {inputGroupsSinceLog}회 전송");
 
         inputGroupsSinceLog = 0;
@@ -625,7 +590,7 @@ public class Room
     }
 
     // Host Snapshot도 Physics 데이터 전체 대신 전달 결과만 요약해서 출력한다.
-    private void LogSnapshot(Member host, SnapshotMessage snapshot)
+    private void LogSnapshot(Member host)
     {
         if (logMovesPerSecond <= 0) return;
 

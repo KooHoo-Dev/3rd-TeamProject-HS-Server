@@ -16,7 +16,7 @@
  │
  └─ 유니티 ── ws://<고정 주소>:5000/room?code=ABCD ──▶ HelloServer (systemd: helloserver)
 
-EventBridge Scheduler ── 매일 10:00 시작 / 02:00 정지
+EventBridge Scheduler ── 매일 08:00 시작 / 00:00 정지
 AWS Budgets ── 80%·100% 메일, 100%에서 인스턴스 정지
 ```
 
@@ -129,7 +129,7 @@ deploy feature/aws-admission    # 다른 브랜치 시험
 | 키 | 기본값 | 뜻 |
 |---|---|---|
 | `MaxConnections` | 16 (가정: 방 4개 × 4명) | 서버 전체 동시 접속. 넘으면 대기열(`queued`) |
-| `DailyCloseTime` | `""` (꺼짐) | 매일 꺼지는 시각. 운영 서버는 `"02:00"`(`appsettings.Production.json`) |
+| `DailyCloseTime` | `""` (꺼짐) | 매일 꺼지는 시각. 운영 서버는 `"00:00"`(`appsettings.Production.json`) |
 | `TimeZone` | `Asia/Seoul` | `DailyCloseTime`의 기준 시간대 |
 | `CloseNoticeMinutes` | 10 | 종료 몇 분 전에 예고(`serverClosing`)하고 새 입장을 막을지 |
 
@@ -139,8 +139,8 @@ deploy feature/aws-admission    # 다른 브랜치 시험
 
 | 일정 | cron (시간대 Asia/Seoul) | 대상 |
 |---|---|---|
-| `wgo-start` | `cron(0 10 * * ? *)` | 「EC2 StartInstances」, 인스턴스 ID |
-| `wgo-stop` | `cron(0 2 * * ? *)` | 「EC2 StopInstances」, 인스턴스 ID |
+| `wgo-start` | `cron(0 8 * * ? *)` | 「EC2 StartInstances」, 인스턴스 ID |
+| `wgo-stop` | `cron(0 0 * * ? *)` | 「EC2 StopInstances」, 인스턴스 ID |
 
 콘솔이 실행 역할(IAM role)을 만들어 준다. 켜질 때 `helloserver`는 마지막으로 배포한 빌드로 자동 실행된다(다시 배포할 필요 없음).
 

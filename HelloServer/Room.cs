@@ -94,6 +94,7 @@ public class Room
     private int inputGroupsSinceLog;
     private DateTime lastInputGroupLogAt;
     private int snapshotsSinceLog;
+    private long snapshotBytesSinceLog;
     private DateTime lastSnapshotLogAt;
     private int stateBroadcastsSinceLog;
     private DateTime lastStateBroadcastLogAt;
@@ -218,7 +219,7 @@ public class Room
         }
 
         // 송신 Host를 제외한 나머지 Member에게만 전달한다.
-        LogSnapshot(member);
+        LogSnapshot(member, text);
         EnqueueSnapshot(text, member.User.Id);
         return Task.CompletedTask;
     }
@@ -661,11 +662,13 @@ public class Room
     }
 
     // Host Snapshot도 Physics 데이터 전체 대신 전달 결과만 요약해서 출력한다.
-    private void LogSnapshot(Member host)
+    // 크기도 함께 적는다. 서버 송신량(= 전송비)은 스냅샷 크기 × 게스트 수다.
+    private void LogSnapshot(Member host, string snapshotJson)
     {
         if (logMovesPerSecond <= 0) return;
 
         snapshotsSinceLog++;
+        snapshotBytesSinceLog += Encoding.UTF8.GetByteCount(snapshotJson);
         DateTime now = DateTime.Now;
         TimeSpan gap = now - lastSnapshotLogAt;
         double seconds = lastSnapshotLogAt == default ? 0 : gap.TotalSeconds;
@@ -673,12 +676,16 @@ public class Room
             gap.TotalSeconds < 1.0 / logMovesPerSecond) return;
 
         int guestCount = Math.Max(0, members.Count - 1);
+        long averageSnapshotBytes = snapshotBytesSinceLog / snapshotsSinceLog;
+        double sentBytesPerSecond = seconds > 0 ? snapshotBytesSinceLog * guestCount / seconds : 0;
         Console.WriteLine(
             $"{HandleLog}[{code}] Host {host.User.NickName}({host.User.Id}) Snapshot Broadcast: " +
             $"Guest {guestCount}명, " +
-            $"최근 {seconds:F1}초에 {snapshotsSinceLog}회 전달");
+            $"최근 {seconds:F1}초에 {snapshotsSinceLog}회 전달, " +
+            $"평균 {averageSnapshotBytes}B, 송신 {sentBytesPerSecond / 1024:F1}KB/s");
 
         snapshotsSinceLog = 0;
+        snapshotBytesSinceLog = 0;
         lastSnapshotLogAt = now;
     }
 

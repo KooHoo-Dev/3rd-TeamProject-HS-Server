@@ -91,7 +91,10 @@ public class Program
             
             // 여기까지 오면 예외처리 완료된것
             // 소켓을 만들어 준다(연결을 받아준다)
-            WebSocket socket = await context.WebSockets.AcceptWebSocketAsync();
+            // 압축(permessage-deflate): 클라가 압축을 제안할 때만 켜진다. 브라우저(WebGL)는 늘 제안하고,
+            // 에디터·PC 빌드(Unity Mono ClientWebSocket)는 제안할 수단이 없어 압축 없이 그대로 주고받는다.
+            WebSocket socket = await context.WebSockets.AcceptWebSocketAsync(
+                new WebSocketAcceptContext { DangerousEnableCompression = true });
             await hub.HandleAsync(code, socket, context.RequestAborted);
         });
 

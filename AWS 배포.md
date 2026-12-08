@@ -88,10 +88,11 @@ sudo systemctl daemon-reload
 sudo systemctl enable helloserver        # 부팅(EventBridge 시작) 때마다 자동 실행
 chmod +x ~/server/deploy/deploy.sh
 sudo ln -sf ~/server/deploy/deploy.sh /usr/local/bin/deploy   # 어디서나 `deploy`로 부른다
+sudo ln -sf ~/server/deploy/logs.sh /usr/local/bin/logs       # 어디서나 `logs`로 로그를 본다
 deploy                                   # 첫 배포
 ```
 
-`/usr/local/bin/deploy`는 레포 안 `deploy.sh`를 가리키는 바로가기(심볼릭 링크)다. `git pull`로 스크립트가 바뀌어도 다시 만들 필요가 없다.
+`/usr/local/bin/deploy`·`/usr/local/bin/logs`는 레포 안 `deploy.sh`·`logs.sh`를 가리키는 바로가기(심볼릭 링크)다. `git pull`로 스크립트가 바뀌어도 다시 만들 필요가 없다.
 
 ## 4. 배포 (매번)
 
@@ -116,13 +117,20 @@ deploy feature/aws-admission    # 다른 브랜치 시험
 {"IsOpen":true,"Connections":0,"MaxConnections":16,"Waiting":0,"CloseAt":null}
 ```
 
-로그: `journalctl -u helloserver -f` (탭을 하나 더 열어 띄워 두면 `들어옴`이 실시간으로 보인다).
+로그: 터미널 탭을 하나 더 열어 `logs`를 띄워 두면 `들어옴`이 실시간으로 보인다. 실시간 모드는 Ctrl+C로 끝낸다.
+
+| 명령 | 보는 것 |
+|---|---|
+| `logs` | 전체 로그 실시간 (`journalctl -u helloserver -f -o cat`) |
+| `logs snap` | 스냅샷 줄만: 전달 횟수·평균 크기(B)·송신량(KB/s) |
+| `logs room` | 들어옴·나감, 방 열기·지우기·폭파·만료·거부 |
+| `logs err` | 최근 200줄의 예외·오류 줄만 보고 끝난다 |
 
 | 나오는 말 | 뜻 |
 |---|---|
 | `Not possible to fast-forward` | 서버 폴더에서 파일을 직접 고쳤다. `git -C ~/server status`로 보고 되돌린다. 서버에서는 코드를 고치지 않는다 |
 | `Repository not found` (git) | 레포가 비공개로 바뀌었다. 3절 Deploy key |
-| `[X] 서버가 뜨지 않았다` | `journalctl -u helloserver -n 50`의 예외를 본다 |
+| `[X] 서버가 뜨지 않았다` | `logs err`(또는 `journalctl -u helloserver -n 50`)의 예외를 본다 |
 
 ## 5. 서버 설정값 (`appsettings.json` → `Server:`)
 

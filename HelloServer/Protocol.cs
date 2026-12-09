@@ -141,6 +141,15 @@ namespace HelloServer
         public bool IsStartButtonPressed { get; set; }
         public bool IsTutorialEnd { get; set; }
     }
+
+    // 실제로 오가는 스냅샷. SnapshotMessage JSON을 Deflate로 줄이고 base64 글자로 담는다.
+    // Type이 snapshot이라 서버는 다른 스냅샷처럼 Host 확인 뒤 그대로 중계한다. (압축·해제: RoomClient.DeflateSnapshot·InflateSnapshot)
+    public class DeflatedSnapshotMessage
+    {
+        public string Type { get; set; } = "snapshot";
+
+        public string Deflated { get; set; }
+    }
     
 
     // 한 번만 일어나는 일(연출·리스폰 시작 등). 늦게 들어온 사람에게 필요한 값은 스냅샷에 둔다.
